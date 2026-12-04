@@ -100,6 +100,8 @@ Node :: struct {
         DIRECTIVE_EXISTS;
         DIRECTIVE_CONTEXT;
         DIRECTIVE_STRING;
+        DIRECTIVE_GET_SCOPE;
+        DIRECTIVE_SCOPE_BIND;
 
         NOTE;
     }
@@ -195,6 +197,7 @@ Return :: struct {
     kind = .RETURN;
 
     backticked: bool;
+    invoker: bool; // return,invoker
     returns: []*Node;
 }
 
@@ -257,6 +260,7 @@ Defer :: struct {
     kind = .DEFER;
     expression: *Node;
     backticked: bool;
+    scope: *Node; // defer,scope(scope)
 }
 
 While :: struct {
@@ -938,6 +942,38 @@ Directive_Caller_Code :: struct {
     kind = .DIRECTIVE_CALLER_CODE;
 }
 
+// The directives that evaluate to a Scope: #scope_current, #scope_caller, #scope_ident(x),
+// #scope_arguments(x), #scope_returns(x), #scope_constants(x), #scope_body(x),
+// #scope_parent(x) and #scope_make(parent).
+Directive_Get_Scope :: struct {
+    using #as node: Node;
+    kind = .DIRECTIVE_GET_SCOPE;
+
+    Scope_Kind :: enum u8 {
+        CURRENT;
+        CALLER;
+        IDENT;
+        ARGUMENTS;
+        RETURNS;
+        CONSTANTS;
+        BODY;
+        PARENT;
+        MAKE;
+    }
+
+    scope_kind: Scope_Kind;
+    argument: *Node; // null for #scope_current, #scope_caller and #scope_parent()
+}
+
+// #scope_bind(scope)(a, b, c)
+Directive_Scope_Bind :: struct {
+    using #as node: Node;
+    kind = .DIRECTIVE_SCOPE_BIND;
+
+    scope: *Node;
+    names: []*Node;
+}
+
 Directive_Caller_Location :: struct {
     using #as node: Node;
     kind = .DIRECTIVE_CALLER_LOCATION;
@@ -1005,6 +1041,7 @@ Push_Context :: struct {
 
     backticked: bool;
     defer_pop: bool;
+    defer_pop_scope: *Node; // push_context,defer_pop(scope)
     pushed: *Node;
     block: *Block;
 }
@@ -2051,6 +2088,7 @@ parse_procedure :: (parser: *Parser, force_procedure := false) -> *Node {
 
             case "compiler";
                 proc.flags |= .COMPILER;
+                if is_token(parser.lexer, .STRING) eat_token(parser.lexer, .STRING); // #compiler "internal_name"
             case "elsewhere";
                 proc.flags |= .ELSEWHERE;
                 library_token := eat_token(parser.lexer, .IDENTIFIER);
@@ -2572,6 +2610,17 @@ parse_directive :: (parser: *Parser) -> *Node {
         case "scope_file";          return parse_directive_scope(parser, .FILE);
         case "scope_module";        return parse_directive_scope(parser, .MODULE);
 
+        case "scope_current";       return parse_directive_get_scope(parser, .CURRENT);
+        case "scope_caller";        return parse_directive_get_scope(parser, .CALLER);
+        case "scope_ident";         return parse_directive_get_scope(parser, .IDENT);
+        case "scope_arguments";     return parse_directive_get_scope(parser, .ARGUMENTS);
+        case "scope_returns";       return parse_directive_get_scope(parser, .RETURNS);
+        case "scope_constants";     return parse_directive_get_scope(parser, .CONSTANTS);
+        case "scope_body";          return parse_directive_get_scope(parser, .BODY);
+        case "scope_parent";        return parse_directive_get_scope(parser, .PARENT);
+        case "scope_make";          return parse_directive_get_scope(parser, .MAKE);
+        case "scope_bind";          return parse_directive_scope_bind(parser);
+
         case "asm";                 return parse_inline_assembly(parser);
         case "if";                  return parse_if(parser, .IF, true);
         case "ifx";                 return parse_if(parser, .IFX, true);
@@ -3027,6 +3076,44 @@ parse_directive_dynamic_specialize :: (parser: *Parser) -> *Directive_Dynamic_Sp
 // @TODO: Those empty directives are kinda dumb... We could probably return then directly in parse_directive...
 parse_directive_caller_code :: (parser: *Parser) -> *Directive_Caller_Code {
     return New(Directive_Caller_Code);
+}
+
+parse_directive_get_scope :: (parser: *Parser, scope_kind: Directive_Get_Scope.Scope_Kind) -> *Directive_Get_Scope {
+    directive := New(Directive_Get_Scope);
+    directive.scope_kind = scope_kind;
+
+    // #scope_current and #scope_caller take no arguments. The parentheses of #scope_parent() are
+    // optional here (the compiler wants them, but its CHANGELOG example omits them).
+    if scope_kind == .CURRENT || scope_kind == .CALLER return directive;
+    if !is_token(parser.lexer, #char "(") return directive;
+
+    arguments := delimited(parser, #char "(", #char ")", #char ",", directive);
+    if arguments.count > 0 directive.argument = arguments[0];
+
+    return directive;
+}
+
+parse_directive_scope_bind :: (parser: *Parser) -> *Directive_Scope_Bind {
+    directive := New(Directive_Scope_Bind);
+
+    if is_token(parser.lexer, #char "(") {
+        scope := delimited(parser, #char "(", #char ")", #char ",", directive);
+        if scope.count > 0 directive.scope = scope[0];
+    }
+
+    if is_token(parser.lexer, #char "(") {
+        directive.names = delimited(parser, #char "(", #char ")", #char ",", directive);
+    }
+
+    return directive;
+}
+
+// `,scope(x)` after defer, `,defer_pop(x)` after push_context: the parenthesized scope, if any.
+parse_scope_modifier_argument :: (parser: *Parser, parent: *Node) -> *Node {
+    if !is_token(parser.lexer, #char "(") return null;
+    arguments := delimited(parser, #char "(", #char ")", #char ",", parent);
+    if arguments.count == 0 return null;
+    return arguments[0];
 }
 
 parse_directive_caller_location :: (parser: *Parser) -> *Directive_Caller_Location {
@@ -3509,6 +3596,12 @@ parse_return :: (parser: *Parser, parent_is_code := false) -> *Node {
     return_token := eat_token(parser.lexer, .KEYWORD_RETURN);
     _return.backticked = return_token.backticked;
 
+    if is_token(parser.lexer, #char ",") && is_token(parser.lexer, .IDENTIFIER, 1) && peek_token(parser.lexer, 1).string_value == "invoker" {
+        eat_token(parser.lexer, #char ",");
+        eat_token(parser.lexer, .IDENTIFIER);
+        _return.invoker = true;
+    }
+
     condition: (*Token) -> bool;
     if parent_is_code {
         // NOTE: In cases like macro(a, b, #code return null); We want to parse until ')' because the semicolon is not allowed in that return statement. This type of #code is only valid as a last argument in the list so we can safely parse until ')'.
@@ -3540,6 +3633,12 @@ parse_defer :: (parser: *Parser) -> *Node {
     defer_token := eat_token(parser.lexer, .KEYWORD_DEFER);
 
     _defer.backticked = defer_token.backticked;
+
+    if is_token(parser.lexer, #char ",") && is_token(parser.lexer, .IDENTIFIER, 1) && peek_token(parser.lexer, 1).string_value == "scope" {
+        eat_token(parser.lexer, #char ",");
+        eat_token(parser.lexer, .IDENTIFIER);
+        _defer.scope = parse_scope_modifier_argument(parser, _defer);
+    }
 
     if !is_token(parser.lexer, #char ";") {
         _defer.expression = parse(parser, _defer);
@@ -3882,6 +3981,9 @@ parse_push_context :: (parser: *Parser) -> *Push_Context {
     if maybe_eat_token(parser.lexer, #char ",") {
         modifier_token := eat_token(parser.lexer, .IDENTIFIER);
         _push_context.defer_pop = modifier_token.string_value == "defer_pop";
+        if _push_context.defer_pop {
+            _push_context.defer_pop_scope = parse_scope_modifier_argument(parser, _push_context);
+        }
     }
 
     _push_context.pushed = parse(parser, _push_context);

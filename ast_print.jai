@@ -18,6 +18,9 @@ ast_print :: (builder: *String_Builder, node: *Node) {
         case .LITERAL;                      ast_print_literal(builder, xx node);
         case .DIRECTIVE_IMPORT;             ast_print_directive_import(builder, xx node);
         case .DIRECTIVE_LOAD;               ast_print_directive_load(builder, xx node);
+        case .DIRECTIVE_GET_SCOPE;          ast_print_directive_get_scope(builder, xx node);
+        case .DIRECTIVE_CALLER_CODE;        append(builder, "#caller_code");
+        case .DIRECTIVE_CALLER_LOCATION;    append(builder, "#caller_location");
         case;                               append(builder, sprint("%", node.kind));
     }
 }
@@ -339,4 +342,24 @@ ast_print_directive_load :: (builder: *String_Builder, load: *Directive_Load) {
 
 ast_print_struct :: (builder: *String_Builder, _struct: *Struct) {
 
+}
+
+ast_print_directive_get_scope :: (builder: *String_Builder, directive: *Directive_Get_Scope) {
+    if directive.scope_kind == {
+        case .CURRENT;   append(builder, "#scope_current");
+        case .CALLER;    append(builder, "#scope_caller");
+        case .IDENT;     append(builder, "#scope_ident");
+        case .ARGUMENTS; append(builder, "#scope_arguments");
+        case .RETURNS;   append(builder, "#scope_returns");
+        case .CONSTANTS; append(builder, "#scope_constants");
+        case .BODY;      append(builder, "#scope_body");
+        case .PARENT;    append(builder, "#scope_parent");
+        case .MAKE;      append(builder, "#scope_make");
+    }
+
+    if directive.scope_kind == .CURRENT || directive.scope_kind == .CALLER return;
+
+    append(builder, #char "(");
+    ast_print(builder, directive.argument);
+    append(builder, #char ")");
 }
