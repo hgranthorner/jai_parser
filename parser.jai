@@ -198,6 +198,7 @@ Return :: struct {
 
     backticked: bool;
     invoker: bool; // return,invoker
+    macro_constant: bool; // return,macro_constant (a macro's constant result, Jai beta 0.3.002)
     returns: []*Node;
 }
 
@@ -3596,10 +3597,14 @@ parse_return :: (parser: *Parser, parent_is_code := false) -> *Node {
     return_token := eat_token(parser.lexer, .KEYWORD_RETURN);
     _return.backticked = return_token.backticked;
 
-    if is_token(parser.lexer, #char ",") && is_token(parser.lexer, .IDENTIFIER, 1) && peek_token(parser.lexer, 1).string_value == "invoker" {
-        eat_token(parser.lexer, #char ",");
-        eat_token(parser.lexer, .IDENTIFIER);
-        _return.invoker = true;
+    if is_token(parser.lexer, #char ",") && is_token(parser.lexer, .IDENTIFIER, 1) {
+        modifier := peek_token(parser.lexer, 1).string_value;
+        if modifier == "invoker" || modifier == "macro_constant" {
+            eat_token(parser.lexer, #char ",");
+            eat_token(parser.lexer, .IDENTIFIER);
+            if modifier == "invoker" _return.invoker = true;
+            else                     _return.macro_constant = true;
+        }
     }
 
     condition: (*Token) -> bool;

@@ -58,6 +58,19 @@ directives :: () {
     }
 }
 
+// Jai beta 0.3.002: return a Scope as a constant; the caller `using`s it.
+Make_Counter :: () -> Scope #expand {
+    scope :: #scope_make(null);
+    total := 10;
+    #scope_bind(scope)(total);
+    return,macro_constant scope;
+}
+
+uses_macro_scope :: () {
+    using Make_Counter();
+    print("%\n", total);
+}
+
 old_name :: (data: string) #compiler "internal_name" #deprecated "Use new_name.";
 
 main :: () {
